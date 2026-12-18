@@ -174,7 +174,7 @@ L: C3:4 G2:2 C3:2</textarea>
     <div class="line"><label for="keyNames">Note names on every key</label><input type="checkbox" id="keyNames"></div>
     <div class="line"><label for="noteNames">Note names on falling lights</label><input type="checkbox" id="noteNames" checked></div>
     <h3>About the microphone</h3>
-    <p>The mic hears one note at a time well. Chords and both hands at once are unreliable, so in <b>Wait for me</b> mode play chord notes one after another. Turn the guide sound off (or wear headphones) so the app doesn't hear itself. For perfect accuracy plug a MIDI keyboard into an Android phone with a USB-C OTG adapter and pick <b>MIDI keyboard</b>.</p>
+    <p>The mic listens for the notes the song expects, so chords and both hands together work when you play the right keys. Notes outside the song (free play) are heard one at a time. If chord notes get missed, raise sensitivity; if wrong notes get accepted, lower it. Turn the guide sound off (or wear headphones) so the app doesn't hear itself. For perfect accuracy plug a MIDI keyboard into an Android phone with a USB-C OTG adapter and pick <b>MIDI keyboard</b>.</p>
   </div>
 </section>
 
@@ -441,9 +441,9 @@ function onNote(m,src){
     const tg=nextTarget();
     if(tg!==null&&t>=tg-.5)hit=notes.find(n=>!n.s&&isActive(n)&&Math.abs(n.t-tg)<1e-6&&match(n))||null;
   }
-  if(hit){hit.s=1;stats.hit++;flash(m,'#3ddc84')}
-  else{flash(m,'#ff4d5e');if(src!=='mic')stats.wrong++}
-  score();
+  if(hit){hitNote(hit);return}
+  if(src==='mic'){const f=fx[m];if(!(f&&f.c==='#3ddc84'&&f.until>performance.now()))flash(m,'#ff4d5e');return}
+  flash(m,'#ff4d5e');stats.wrong++;score();
 }
 function nextTarget(){for(const n of notes)if(!n.s&&isActive(n))return n.t;return null}
 
@@ -520,7 +520,8 @@ async function startMic(){
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
     const src=ac.createMediaStreamSource(stream),an=ac.createAnalyser();an.fftSize=2048;src.connect(an);
-    mic={stream,an,buf:new Float32Array(2048),last:0,cand:null,cn:0,emitted:null,prev:0,attack:false};
+    const anF=ac.createAnalyser();anF.fftSize=8192;anF.smoothingTimeConstant=0;src.connect(anF);
+    mic={stream,an,anF,spec:new Float32Array(anF.frequencyBinCount),buf:new Float32Array(2048),last:0,cand:null,cn:0,emitted:null,prev:0,attack:false,lastAtk:-1e9};
     $('inmsg').textContent='Listening. Play a note — it shows under the buttons.';$('lvl').style.display='block';return true;
   }catch(e){
     $('inmsg').textContent='Microphone was blocked. Inside the Claude app this page isn\'t allowed to use the mic — open your own hosted copy in Chrome (see Claude\'s instructions) and allow the mic.';return false;
@@ -544,12 +545,43 @@ function detect(now){
   mic.an.getFloatTimeDomainData(mic.buf);
   const [f,rms,thr]=pitch(mic.buf,ac.sampleRate);
   $('lvl').firstChild.style.width=Math.min(100,rms/thr*25)+'%';
-  if(rms>mic.prev*1.4&&rms>thr*1.5)mic.attack=true;mic.prev=rms;
+  if(rms>mic.prev*1.4&&rms>thr*1.5){mic.attack=true;mic.lastAtk=now}mic.prev=rms;
+  if(rms>=thr)chordCheck(now,thr);
   if(f<0){if(rms<thr)mic.emitted=null;mic.cand=null;return}
   const m=Math.round(69+12*Math.log2(f/440));if(m<21||m>108)return;
   if(m===mic.cand)mic.cn++;else{mic.cand=m;mic.cn=1}
   if(mic.cn>=2){$('hear').textContent='Hearing '+nm(m,song&&song.flats);if(m!==mic.emitted||mic.attack){mic.emitted=m;mic.attack=false;onNote(m,'mic')}}
 }
+
+/* Chord check: after each new strike, look in the spectrum for every note the song expects right now.
+   Each note scores the energy at its first 5 harmonics; it counts only if it clearly beats the
+   neighbouring semitones and the background level. */
+function expectedNow(){
+  const sp=spb(),out=[];
+  if(S.mode==='play'){for(const n of notes){if(n.t>t+1)break;if(!n.s&&isActive(n)&&Math.abs(n.t-t)*sp<=.35)out.push(n)}}
+  else{const tg=nextTarget();if(tg!==null&&t>=tg-.5)for(const n of notes){if(n.t>tg+1e-6)break;if(!n.s&&isActive(n)&&Math.abs(n.t-tg)<1e-6)out.push(n)}}
+  return out;
+}
+function chordCheck(now,thr){
+  if(!song||!playing||t<-.5||now-mic.lastAtk>400)return;
+  const exp=expectedNow();if(!exp.length)return;
+  mic.anF.getFloatFrequencyData(mic.spec);
+  const sp=mic.spec,hz=ac.sampleRate/mic.anF.fftSize,N=sp.length;
+  const mag=b=>{const i=Math.floor(b);if(i<1||i+1>=N)return 0;return Math.max(10**(sp[i]/20),10**(sp[i+1]/20))};
+  let base=0,cnt=0;for(let b=Math.floor(60/hz);b<Math.min(N,4000/hz);b++){base+=10**(sp[b]/20);cnt++}base/=cnt||1;
+  const pres=base*6;
+  const sc=m=>{const f=440*2**((m-69)/12);let s=0,c=0;for(let h=1;h<=5;h++){const fh=f*h;if(fh>5000)break;const v=mag(fh/hz);s+=v/Math.sqrt(h);if(v>pres)c++}return [s,c]};
+  const need=base*(2+(20-S.sens)*.35)*2.5,want=new Set(exp.map(n=>n.m));
+  for(const n of exp){
+    if(n.s)continue;
+    const [s,c]=sc(n.m),nb=Math.max(sc(n.m-1)[0],sc(n.m+1)[0]);
+    if(!(s>need&&s>nb*1.3&&c>=3))continue;
+    // reject if a louder lower note (octave, twelfth, two octaves below) that isn't expected explains this sound
+    let bad=false;for(const k of [12,19,24]){if(want.has(n.m-k))continue;const [s2,c2]=sc(n.m-k);if(c2>=3&&s2>s*.9){bad=true;break}}
+    if(!bad)hitNote(n);
+  }
+}
+function hitNote(n){if(n.s)return;n.s=1;stats.hit++;flash(n.m,'#3ddc84');score()}
 
 /* ---------- MIDI keyboard ---------- */
 let midiAcc=null;
