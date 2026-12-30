@@ -39,9 +39,11 @@ header b{font-weight:800;color:var(--acc);font-size:18px;flex:none}
 #lvl{width:60px;height:6px;background:#262a4a;border-radius:3px;overflow:hidden;display:none}
 #lvl i{display:block;height:100%;width:0;background:var(--good)}
 </style>
+<div id="topbar">
 <header>
   <b>Keys</b>
   <button id="songbtn" aria-label="Choose a song or exercise">♪ <span id="songname">Loading…</span></button>
+  <button id="fsbtn" aria-label="Full screen" aria-pressed="false">⛶</button>
   <button id="setbtn" aria-label="Settings">⚙︎</button>
 </header>
 <div id="ctl">
@@ -53,6 +55,7 @@ header b{font-weight:800;color:var(--acc);font-size:18px;flex:none}
     <button id="mWait" aria-pressed="false">Wait for me</button>
   </div>
   <label id="spd">Speed <input id="speed" type="range" min="25" max="150" step="5" value="100"><span id="spv">100%</span></label>
+</div>
 </div>
 <div id="chip"><span id="score">Score 0 / 0</span><span id="hear"></span><span id="lvl"><i></i></span></div>
 
@@ -72,9 +75,30 @@ header b{font-weight:800;color:var(--acc);font-size:18px;flex:none}
 .k.mid{box-shadow:inset 0 -6px 0 var(--acc)}
 .k.mid em{font-style:normal;font-size:9px;color:#9a6c00;font-weight:800;white-space:nowrap}
 .k.c span{color:#22273f}
-@media (orientation:landscape) and (max-height:520px){#kb{height:36vh}#chip{display:none}}
+#fsbtn[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+#pausebtn{display:none;position:absolute;top:8px;right:8px;z-index:4;width:48px;height:48px;padding:0;background:#181b33b3}
+/* While playing: only the lights, the keys, a small score and a pause button */
+body.playing #topbar,body.playing #kbbar{display:none}
+body.playing #pausebtn{display:inline-flex}
+body.playing #chip{position:fixed;top:8px;left:0;z-index:4;pointer-events:none}
+@media (orientation:landscape) and (max-height:520px){
+  #kb{height:36vh;height:36dvh}
+  body:not(.playing) #chip{display:none}
+  #topbar{display:flex;align-items:center;padding:6px 8px;gap:8px}
+  #topbar header{flex:1 1 0;padding:0}
+  #topbar header b{display:none}
+  #topbar #ctl{flex:0 1 auto;flex-wrap:nowrap;padding:0}
+  #topbar button{padding:0 10px;white-space:nowrap}
+  #topbar #spd{flex:0 1 150px}
+  #stage{min-height:0}
+  #kbbar{position:absolute;left:0;right:0;bottom:36vh;bottom:36dvh;z-index:2;background:#11132bcc}
+  #done div{padding:10px 20px}
+  #done h2{font-size:24px}
+  #done p{margin:0 0 8px}
+}
 </style>
 <main id="stage">
+  <button id="pausebtn" aria-label="Pause and show menus">❚❚</button>
   <canvas id="cv"></canvas>
   <div id="done"><div><h2 id="dtitle">Nice!</h2><p id="dtext"></p><button id="again">⟲ Play again</button></div></div>
 </main>
@@ -186,7 +210,7 @@ const BLK=[1,3,6,8,10];
 const nm=(m,fl)=>(fl?NF:NS)[m%12]+(Math.floor(m/12)-1);
 
 /* ---------- settings ---------- */
-const DEF={mode:'play',speed:100,input:'touch',sens:10,forgive:true,hands:'both',guide:false,rh:'#3fa7ff',lh:'#ff8a3d',keyNames:false,noteNames:true};
+const DEF={mode:'play',speed:100,input:'touch',sens:10,forgive:true,hands:'both',guide:false,fs:true,rh:'#3fa7ff',lh:'#ff8a3d',keyNames:false,noteNames:true};
 let S={...DEF};
 try{Object.assign(S,JSON.parse(localStorage.getItem('pk.settings')||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem('pk.settings',JSON.stringify(S))}catch(e){}};
@@ -379,13 +403,20 @@ function reset(){
   notes.forEach(n=>{n.s=0;n.snd=false});
   $('done').style.display='none';setPlayBtn();score();
 }
-function setPlayBtn(){$('play').textContent=playing?'❚❚ Pause':'▶ Play'}
+function setPlayBtn(){document.body.classList.toggle('playing',playing);$('play').textContent=playing?'❚❚ Pause':'▶ Play'}
 function score(){const tot=notes.filter(isActive).length;$('score').textContent=`Score ${stats.hit} / ${tot}`+(stats.wrong?` · ${stats.wrong} wrong`:'')}
 async function wake(on){try{if(on&&!lock&&navigator.wakeLock)lock=await navigator.wakeLock.request('screen');if(!on&&lock){lock.release();lock=null}}catch(e){}}
+async function fullscreen(on){
+  try{
+    if(on&&!document.fullscreenElement)await document.documentElement.requestFullscreen({navigationUI:'hide'});
+    if(!on&&document.fullscreenElement)await document.exitFullscreen();
+  }catch(e){}
+}
+document.addEventListener('fullscreenchange',()=>$('fsbtn').setAttribute('aria-pressed',!!document.fullscreenElement));
 function togglePlay(){
   if(!song)return;ensureAudio();
   if($('done').style.display==='flex')reset();
-  playing=!playing;setPlayBtn();wake(playing);
+  playing=!playing;setPlayBtn();wake(playing);if(playing&&S.fs&&matchMedia('(pointer:coarse)').matches)fullscreen(true);
 }
 function finish(){
   playing=false;setPlayBtn();wake(false);
@@ -600,7 +631,9 @@ function closeSheets(){document.querySelectorAll('.sheet').forEach(s=>s.classLis
 function openSheet(id){closeSheets();$(id).classList.add('open');$('scrim').classList.add('open');if(playing)togglePlay()}
 $('songbtn').onclick=()=>openSheet('lib');$('setbtn').onclick=()=>openSheet('set');
 $('scrim').onclick=closeSheets;document.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeSheets);
-$('play').onclick=togglePlay;$('again').onclick=()=>{reset();togglePlay()};
+$('play').onclick=$('pausebtn').onclick=togglePlay;
+$('fsbtn').onclick=()=>{S.fs=!document.fullscreenElement;save();fullscreen(S.fs)};
+$('again').onclick=()=>{reset();togglePlay()};
 $('restart').onclick=reset;
 $('back').onclick=()=>{if(!song)return;t=Math.max(-4,t-4);notes.forEach(n=>{if(n.t>=t-.01){if(n.s===1)stats.hit--;n.s=0;n.snd=false}});$('done').style.display='none';score()};
 function setMode(m){S.mode=m;save();$('mPlay').setAttribute('aria-pressed',m==='play');$('mWait').setAttribute('aria-pressed',m==='wait')}
