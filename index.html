@@ -76,11 +76,21 @@ header b{font-weight:800;color:var(--acc);font-size:18px;flex:none}
 .k.mid em{font-style:normal;font-size:9px;color:#9a6c00;font-weight:800;white-space:nowrap}
 .k.c span{color:#22273f}
 #fsbtn[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
-#pausebtn{display:none;position:absolute;top:8px;right:8px;z-index:4;width:48px;height:48px;padding:0;background:#181b33b3}
+#playbar{display:none;position:absolute;top:32px;right:8px;z-index:4;gap:8px}
+#playbar button{min-width:48px;height:48px;padding:0 14px;background:#181b33b3}
+#playbar #pausebtn{padding:0}
+#loopbtn[aria-pressed=true],#lpOn[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+[hidden]{display:none!important}
+#loopseg{position:absolute;top:10px;height:10px;background:#ffd23f55;border-radius:4px;z-index:3;pointer-events:none;display:none}
+.lh{position:absolute;top:24px;width:44px;height:40px;min-height:0;margin-left:-22px;padding:0;background:none;border:0;z-index:5;touch-action:none;display:none;color:#1a1400;font-weight:800;font-size:14px}
+.lh::before{content:'';position:absolute;z-index:-1;left:9px;top:3px;width:26px;height:28px;background:var(--acc);clip-path:polygon(50% 0,100% 28%,100% 100%,0 100%,0 28%)}
+body.playing .lh{display:none!important}
+#seek{position:absolute;top:0;left:8px;right:8px;width:calc(100% - 16px);height:30px;margin:0;z-index:4;accent-color:var(--acc);touch-action:none;cursor:pointer}
 /* While playing: only the lights, the keys, a small score and a pause button */
 body.playing #topbar,body.playing #kbbar{display:none}
-body.playing #pausebtn{display:inline-flex}
-body.playing #chip{position:fixed;top:8px;left:0;z-index:4;pointer-events:none}
+body.playing #playbar{display:flex}
+body.playing #chip{position:fixed;top:32px;left:0;z-index:4;pointer-events:none}
+@media (max-width:560px){body.playing #chip{top:84px}}
 @media (orientation:landscape) and (max-height:520px){
   #kb{height:36vh;height:36dvh}
   body:not(.playing) #chip{display:none}
@@ -98,7 +108,15 @@ body.playing #chip{position:fixed;top:8px;left:0;z-index:4;pointer-events:none}
 }
 </style>
 <main id="stage">
-  <button id="pausebtn" aria-label="Pause and show menus">❚❚</button>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in song">
+  <div id="loopseg"></div>
+  <button id="hA" class="lh" aria-label="Loop start marker">A</button>
+  <button id="hB" class="lh" aria-label="Loop end marker">B</button>
+  <div id="playbar">
+    <button id="loopbtn">Loop start</button>
+    <button id="rewbtn" aria-label="Rewind one bar">−1 bar</button>
+    <button id="pausebtn" aria-label="Pause and show menus">❚❚</button>
+  </div>
   <canvas id="cv"></canvas>
   <div id="done"><div><h2 id="dtitle">Nice!</h2><p id="dtext"></p><button id="again">⟲ Play again</button></div></div>
 </main>
@@ -108,6 +126,10 @@ body.playing #chip{position:fixed;top:8px;left:0;z-index:4;pointer-events:none}
   <button id="zOut" aria-label="Show more keys">− keys</button>
   <button id="zIn" aria-label="Show fewer keys">+ keys</button>
   <button id="fit">Fit</button>
+  <button id="lpA">Loop start</button>
+  <button id="lpB">Loop end</button>
+  <button id="lpOn" aria-pressed="false" hidden>Loop off</button>
+  <button id="lpX" aria-label="Clear loop" hidden>✕</button>
   <span id="mchint"></span>
 </div>
 <div id="kb" aria-label="Piano keyboard"></div>
@@ -391,12 +413,14 @@ let view={lo:48,oct:2},P={},keyEls={},keyCol={},fx={},lock=null;
 const isActive=n=>S.hands==='both'||(S.hands==='right'?n.h==='R':n.h==='L');
 const spb=()=>60/(song.bpm*S.speed/100);
 
+const loop={a:null,b:null,on:false,pass:1,last:null};
+const inLoop=n=>n.t>=loop.a-1e-6&&n.t<loop.b-1e-6;
 function loadSong(s,remember=true){
   song=s;notes=s.notes.map(n=>({t:n.t,d:n.d,m:n.m,h:n.h,s:0,snd:false}));
   endT=Math.max(...notes.map(n=>n.t+n.d));
   $('songname').textContent=s.title;
   if(remember)try{localStorage.setItem('pk.last',JSON.stringify(s))}catch(e){}
-  fit();reset();closeSheets();
+  clearLoop();fit();reset();closeSheets();
 }
 function reset(){
   t=-4;playing=false;waiting=false;stats={hit:0,miss:0,wrong:0};
@@ -404,7 +428,9 @@ function reset(){
   $('done').style.display='none';setPlayBtn();score();
 }
 function setPlayBtn(){document.body.classList.toggle('playing',playing);$('play').textContent=playing?'❚❚ Pause':'▶ Play'}
-function score(){const tot=notes.filter(isActive).length;$('score').textContent=`Score ${stats.hit} / ${tot}`+(stats.wrong?` · ${stats.wrong} wrong`:'')}
+function score(){
+  if(loop.on){const L=notes.filter(n=>isActive(n)&&inLoop(n));$('score').textContent=`Loop ${loop.pass} · ${L.filter(n=>n.s===1).length} / ${L.length}`+(stats.wrong?` · ${stats.wrong} wrong`:'')+(loop.last?` · last time ${loop.last}`:'');return}
+  const tot=notes.filter(isActive).length;$('score').textContent=`Score ${stats.hit} / ${tot}`+(stats.wrong?` · ${stats.wrong} wrong`:'')}
 async function wake(on){try{if(on&&!lock&&navigator.wakeLock)lock=await navigator.wakeLock.request('screen');if(!on&&lock){lock.release();lock=null}}catch(e){}}
 async function fullscreen(on){
   try{
@@ -416,6 +442,7 @@ document.addEventListener('fullscreenchange',()=>$('fsbtn').setAttribute('aria-p
 function togglePlay(){
   if(!song)return;ensureAudio();
   if($('done').style.display==='flex')reset();
+  if(!playing&&loop.on&&(t<loop.a||t>=loop.b-1e-6))loopStart();
   playing=!playing;setPlayBtn();wake(playing);if(playing&&S.fs&&matchMedia('(pointer:coarse)').matches)fullscreen(true);
 }
 function finish(){
@@ -484,7 +511,7 @@ function update(dt){
   if(S.mode==='play'){
     t+=dt/sp;const win=.3/sp;
     for(const n of notes){
-      if(n.t>t)break;
+      if(n.t>t||(loop.on&&n.t>=loop.b-1e-6))break;
       if(!n.snd){n.snd=true;if(!isActive(n)){n.s=1;if(S.guide)tone(n.m,n.d*sp,.45)}else if(S.guide)tone(n.m,n.d*sp,.45)}
       if(!n.s&&t>n.t+win){n.s=2;stats.miss++}
     }
@@ -493,7 +520,11 @@ function update(dt){
     const tg=nextTarget();let nt=t+dt/sp;
     if(tg!==null&&nt>=tg){nt=tg;waiting=true}else waiting=false;
     t=Math.max(t,nt);
-    for(const n of notes){if(n.t>t+1e-6)break;if(!n.snd){n.snd=true;if(!isActive(n)){n.s=1;if(S.guide)tone(n.m,n.d*sp,.45)}}}
+    for(const n of notes){if(n.t>t+1e-6||(loop.on&&n.t>=loop.b-1e-6))break;if(!n.snd){n.snd=true;if(!isActive(n)){n.s=1;if(S.guide)tone(n.m,n.d*sp,.45)}}}
+  }
+  if(loop.on&&t>=loop.b-1e-6){
+    const L=notes.filter(n=>isActive(n)&&inLoop(n));loop.last=`${L.filter(n=>n.s===1).length} / ${L.length}`;loop.pass++;
+    loopStart();return;
   }
   if(t>endT+1)finish();
 }
@@ -518,18 +549,21 @@ function draw(){
     const k=P[n.m];if(!k){if(n.t>t&&isActive(n))off++;continue}
     const x=k.x/100*CW+1,w=k.w/100*CW-2,yb=CH-(n.t-t)*ppb,yt=CH-(n.t+n.d-t)*ppb;
     const base=n.h==='R'?S.rh:S.lh,act=isActive(n);
+    ctx.globalAlpha=loop.on&&!inLoop(n)?.2:1;
     ctx.fillStyle=n.s===2?'rgba(120,124,150,.45)':alpha(base,!act?.3:n.s===1?.45:1);
     ctx.beginPath();ctx.roundRect?ctx.roundRect(x,yt,w,Math.max(4,yb-yt-2),5):ctx.rect(x,yt,w,Math.max(4,yb-yt-2));ctx.fill();
     if(waiting&&act&&!n.s&&Math.abs(n.t-t)<1e-6){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke()}
     if(S.noteNames&&w>13&&yb-yt>16&&act&&n.s!==2){ctx.fillStyle=n.s===1?'rgba(255,255,255,.6)':'#0b0d1c';ctx.fillText(nm(n.m,song.flats).replace(/-?\d+$/,''),x+w/2,yb-7)}
   }
+  ctx.globalAlpha=1;
+  ctx.font='800 12px Figtree,system-ui,sans-serif';ctx.textAlign='left';
+  for(const [b,l] of [[loop.a,'A  loop start'],[loop.b,'B  loop end']])if(b!==null&&b>=t-.01&&b<=t+LOOK){const y=CH-(b-t)*ppb;ctx.fillStyle='rgba(255,210,63,.8)';ctx.fillRect(0,y-1,CW,1.5);ctx.fillText(l,8,y-5)}
+  ctx.textAlign='center';
   ctx.fillStyle='rgba(255,210,63,.9)';ctx.fillRect(0,CH-2,CW,2);
-  ctx.fillStyle='rgba(255,255,255,.15)';ctx.fillRect(0,0,CW,3);
-  ctx.fillStyle='#ffd23f';ctx.fillRect(0,0,CW*Math.max(0,Math.min(1,t/endT)),3);
   if(t<0&&playing){ctx.font='800 64px Figtree,system-ui,sans-serif';ctx.fillStyle='rgba(255,255,255,.85)';ctx.fillText(Math.ceil(-t),CW/2,CH/2)}
   if(!playing&&t<=-4){ctx.font='600 15px Figtree,system-ui,sans-serif';ctx.fillStyle='#a0a6cf';ctx.fillText('Press ▶ Play — lights fall onto the key to press',CW/2,CH/2)}
-  if(waiting){ctx.font='700 14px Figtree,system-ui,sans-serif';ctx.fillStyle='#fff';ctx.fillText('Waiting for you…',CW/2,24)}
-  if(off){ctx.font='700 13px Figtree,system-ui,sans-serif';ctx.fillStyle='#ffd23f';ctx.fillText('Some notes are off the keyboard — tap Fit',CW/2,44)}
+  if(waiting){ctx.font='700 14px Figtree,system-ui,sans-serif';ctx.fillStyle='#fff';ctx.fillText('Waiting for you…',CW/2,CW<560?124:48)}
+  if(off){ctx.font='700 13px Figtree,system-ui,sans-serif';ctx.fillStyle='#ffd23f';ctx.fillText('Some notes are off the keyboard — tap Fit',CW/2,CW<560?146:68)}
 }
 function updateKeys(){
   const now=performance.now(),lit={};
@@ -635,7 +669,68 @@ $('play').onclick=$('pausebtn').onclick=togglePlay;
 $('fsbtn').onclick=()=>{S.fs=!document.fullscreenElement;save();fullscreen(S.fs)};
 $('again').onclick=()=>{reset();togglePlay()};
 $('restart').onclick=reset;
-$('back').onclick=()=>{if(!song)return;t=Math.max(-4,t-4);notes.forEach(n=>{if(n.t>=t-.01){if(n.s===1)stats.hit--;n.s=0;n.snd=false}});$('done').style.display='none';score()};
+/* Move to any beat. Notes from there on become playable again; notes skipped over count as missed. */
+let scrub=false;
+function seekTo(b){
+  if(!song)return;
+  if(loop.on&&playing)b=Math.max(loop.a-LEAD,Math.min(loop.b-.01,b));
+  t=Math.max(-4,Math.min(endT,b));waiting=false;
+  const from=loop.on?Math.max(t,loop.a):t;
+  for(const n of notes){if(n.t>=from-.01){n.s=0;n.snd=false}else{n.snd=true;if(!n.s)n.s=isActive(n)?2:1}}
+  stats.hit=notes.filter(n=>n.s===1&&isActive(n)).length;stats.miss=notes.filter(n=>n.s===2).length;
+  $('done').style.display='none';score();
+}
+$('back').onclick=$('rewbtn').onclick=()=>seekTo(Math.min(t,endT)-4);
+$('seek').addEventListener('input',e=>{scrub=true;const v=+e.target.value;seekTo(v?v/1000*endT:-4)});
+for(const ev of ['change','pointerup','pointercancel','blur'])$('seek').addEventListener(ev,()=>{scrub=false});
+/* Loop: points sit on note starts, so a loop never cuts a note in half. The end point is the first note NOT played. */
+const LEAD=2;
+const starts=()=>[...new Set(notes.map(n=>n.t))];
+const near=(arr,x)=>arr.reduce((p,c)=>Math.abs(c-x)<Math.abs(p-x)?c:p,arr[0]);
+function loopStart(){stats.wrong=0;seekTo(loop.a-LEAD)}
+function setLoopOn(v){
+  loop.on=v&&loop.a!==null&&loop.b!==null;loop.pass=1;loop.last=null;
+  if(loop.on){stats.wrong=0;if(playing&&(t<loop.a||t>=loop.b))loopStart()}
+  showLoop();score();
+}
+function setA(){
+  const st=starts(),c=st.filter(x=>x<=t+.15);loop.a=c.length?c[c.length-1]:st[0];
+  if(loop.b!==null&&loop.b<=loop.a)loop.b=null;
+  setLoopOn(loop.b!==null);
+}
+function setB(){
+  const c=starts().find(x=>x>t+.05);loop.b=c===undefined?endT:c;
+  if(loop.a===null||loop.a>=loop.b)loop.a=starts()[0];
+  if(loop.b<=loop.a)loop.b=starts().find(x=>x>loop.a)??endT;
+  setLoopOn(true);
+}
+function clearLoop(){loop.a=loop.b=null;setLoopOn(false)}
+function showLoop(){
+  const both=loop.a!==null&&loop.b!==null,x=b=>`calc(16px + (100% - 32px) * ${Math.max(0,Math.min(1,b/endT))})`;
+  $('hA').style.display=loop.a!==null?'block':'none';$('hB').style.display=loop.b!==null?'block':'none';
+  if(loop.a!==null)$('hA').style.left=x(loop.a);if(loop.b!==null)$('hB').style.left=x(loop.b);
+  const g=$('loopseg').style;g.display=both?'block':'none';
+  if(both){g.left=x(loop.a);g.width=`calc((100% - 32px) * ${(loop.b-loop.a)/endT})`;g.opacity=loop.on?1:.4}
+  $('loopbtn').textContent=loop.a===null?'Loop start':!both?'Loop end':loop.on?'Loop on':'Loop off';
+  $('loopbtn').setAttribute('aria-pressed',loop.on);
+  $('lpOn').hidden=!both;$('lpX').hidden=loop.a===null;$('lpOn').textContent=loop.on?'Loop on':'Loop off';$('lpOn').setAttribute('aria-pressed',loop.on);
+}
+$('loopbtn').onclick=()=>{if(loop.a===null)setA();else if(loop.b===null)setB();else setLoopOn(!loop.on)};
+$('lpA').onclick=setA;$('lpB').onclick=setB;$('lpX').onclick=clearLoop;$('lpOn').onclick=()=>setLoopOn(!loop.on);
+function moveMark(k,b){
+  const st=starts();let c;
+  if(k==='a'){c=st.filter(x=>loop.b===null||x<loop.b)}else c=st.concat(endT).filter(x=>x>loop.a);
+  if(!c.length)return;loop[k]=near(c,b);loop.pass=1;loop.last=null;showLoop();seekTo(loop[k]);
+}
+for(const [id,k] of [['hA','a'],['hB','b']]){
+  const h=$(id);let drag=false;
+  h.addEventListener('pointerdown',e=>{drag=true;h.setPointerCapture(e.pointerId);e.preventDefault()});
+  h.addEventListener('pointermove',e=>{if(!drag)return;const q=$('stage').getBoundingClientRect();moveMark(k,(e.clientX-q.left-16)/(q.width-32)*endT)});
+  for(const ev of ['pointerup','pointercancel'])h.addEventListener(ev,()=>{drag=false});
+  h.addEventListener('keydown',e=>{const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();
+    const st=starts().concat(endT),i=st.indexOf(loop[k]);moveMark(k,st[Math.max(0,Math.min(st.length-1,i+d))])});
+}
+function showPos(){if(scrub||!song)return;const v=String(Math.round(Math.max(0,Math.min(1,t/endT))*1000));if($('seek').value!==v)$('seek').value=v}
 function setMode(m){S.mode=m;save();$('mPlay').setAttribute('aria-pressed',m==='play');$('mWait').setAttribute('aria-pressed',m==='wait')}
 $('mPlay').onclick=()=>setMode('play');$('mWait').onclick=()=>setMode('wait');
 $('speed').oninput=e=>{S.speed=+e.target.value;$('spv').textContent=S.speed+'%';save()};
@@ -688,8 +783,8 @@ let last=performance.now();
 function frame(now){
   const dt=Math.min(.1,(now-last)/1000);last=now;
   if(mic&&ac)detect(now);
-  if(playing&&song)update(dt);
-  draw();updateKeys();
+  if(playing&&song&&!scrub)update(dt);
+  draw();showPos();updateKeys();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
